@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OpenLayers — Random Plot on Image</title>
+  <style>
+    html,body{height:100%;margin:0}
+    #map{width:100%;height:90vh}
+    .controls{padding:10px;display:flex;gap:10px;align-items:center}
+    button{padding:8px 12px;font-size:14px}
+    input[type=text]{width:320px}
+    small{color:#666}
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <button id="plotBtn">Plot random point</button>
+    <button id="clearBtn">Clear points</button>
+    <label>
+      Image URL
+      <input id="imageUrl" type="text" value="https://upload.wikimedia.org/wikipedia/commons/8/84/Example.svg">
+    </label>
+    <button id="loadBtn">Load image</button>
+    <small>(Uses an ImageStatic layer — change the URL and click Load)</small>
+  </div>
+
+  <div id="map"></div>
+
+  <script type="module">
+    // imports from CDN (ES modules)
+    import Map from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/Map.js';
+    import View from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/View.js';
+    import ImageLayer from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/layer/Image.js';
+    import ImageStatic from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/source/ImageStatic.js';
+    import VectorLayer from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/layer/Vector.js';
+    import VectorSource from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/source/Vector.js';
+    import Feature from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/Feature.js';
+    import Point from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/geom/Point.js';
+    import Style from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/style/Style.js';
+    import CircleStyle from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/style/Circle.js';
+    import Fill from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/style/Fill.js';
+    import Stroke from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/style/Stroke.js';
+    import {Projection} from 'https://cdn.jsdelivr.net/npm/ol@7.4.0/proj/Projection.js';
+
+    // DOM elements
+    const plotBtn = document.getElementById('plotBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const imageUrlInput = document.getElementById('imageUrl');
+    const loadBtn = document.getElementById('loadBtn');
+
+    // Vector layer to hold plotted points
+    const vectorSource = new VectorSource();
+    const vectorLayer = new VectorLayer({
+      source: vectorSource,
+      style: new Style({
+        image: new CircleStyle({
+          radius: 8,
+          fill: new Fill({color: 'rgba(255,255,255,0.8)'}),
+          stroke: new Stroke({color: '#ff0000', width: 2})
+        })
+      })
+    });
+
+    // keep global references to map and image extent/projection
+    let map = null;
+    let imageExtent = null; // [minX, minY, maxX, maxY]
+    let imgProjection = null;
+
+    // Create a basic empty map (will set layers when image loads)
+    function createMap() {
+      if (map) {
+        map.setTarget(null); // destroy previous map
+      }
+
+      // temporary view — will be updated once image size is known
+      const view = new View({
+        center: [0, 0],
+        zoom: 2
+      });
+
+      map = new Map({
+        target: 'map',
+        layers: [vectorLayer],
+        view
+      });
+    }
+
+    // Load an image URL and add as ImageStatic layer
+    async function loadImage(url) {
+      // load image to discover width/height
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = url;
+
+      await new Promise((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = (e) => reject(new Error('Failed to load image: ' + e));
+      });
+
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+
+      // We'll use a pixel-based projection where coordinates are in image pixels
+      // extent: [0, 0, width, height]
+      imageExtent = [0, 0, w, h];
+
+      imgProjection = new Projection({
+        code: 'IMAGE_PIXELS',
+        units: 'pixels',
+        extent: imageExtent
+      });
+
+      const imageSource = new ImageStatic({
+        url,
+        imageExtent,
+        projection: imgProjection
+      });
+
+      const imageLayer = new ImageLayer({
+        source: imageSource
+      });
+
+      // re-create map with image layer and vector layer on top
+      const view = new View({
+        projection: imgProjection,
+        center: [(w / 2), (h / 2)],
+        zoom: 2,
+        // constrain resolution to make 1 image pixel fairly visible — optional
+        resolution: Math.max(w, h) / 512
+      });
+
+      if (map) {
+        map.setView(view);
+        // remove all non-vector layers first
+        map.getLayers().getArray().slice().forEach(l => {
+          if (l !== vectorLayer) map.removeLayer(l);
+        });
+        map.getLayers().insertAt(0, imageLayer);
+      } else {
+        map = new Map({
+          target: 'map',
+          layers: [imageLayer, vectorLayer],
+          view
+        });
+      }
+
+      // fit view to image extent
+      map.getView().fit(imageExtent, {size: map.getSize()});
+
+      return {w,h};
+    }
+
+    // Generate a random point within the image extent and add to vector layer
+    function plotRandomPoint() {
+      if (!imageExtent) {
+        alert('Load an image first.');
+        return;
+      }
+      const [minX, minY, maxX, maxY] = imageExtent;
+      const w = maxX - minX;
+      const h = maxY - minY;
+
+      // x between 0..w, y between 0..h but OpenLayers image coordinate origin is bottom-left
+      // while image pixel origin is top-left; we will treat extent origin as bottom-left so
+      // we flip Y to make plotted positions visually match the image pixels.
+      const x = minX + Math.random() * w;
+      const yFromTop = Math.random() * h; // 0..h from top
+      const y = maxY - yFromTop; // invert to bottom-left origin
+
+      const feature = new Feature(new Point([x, y]));
+      vectorSource.addFeature(feature);
+
+      // optional: pan to new point
+      map.getView().animate({center: [x, y], duration: 300});
+    }
+
+    // Clear all plotted features
+    function clearPoints() {
+      vectorSource.clear();
+    }
+
+    // initial map
+    createMap();
+
+    // wire up buttons
+    plotBtn.addEventListener('click', () => plotRandomPoint());
+    clearBtn.addEventListener('click', () => clearPoints());
+    loadBtn.addEventListener('click', async () => {
+      const url = imageUrlInput.value.trim();
+      if (!url) return alert('Enter an image URL');
+      try {
+        await loadImage(url);
+        clearPoints();
+      } catch (e) {
+        alert('Could not load image: ' + e.message);
+        console.error(e);
+      }
+    });
+
+    // load default image on start
+    loadBtn.click();
+
+  </script>
+</body>
+</html>
